@@ -11,7 +11,9 @@ from app.clients.linkedin_session import (
     LinkedInCredentialsError,
     LinkedInResponseError,
     LinkedInSession,
+    LinkedInSessionInvalidError,
     LinkedInTimeoutError,
+    create_authenticated_http_client,
 )
 from app.core.config import Settings
 
@@ -176,3 +178,38 @@ def test_search_jobs_rejects_invalid_upstream_responses(
                 await client.search_jobs("python", "1", "r86400", 0)
 
     asyncio.run(call_client())
+
+
+def clear_linkedin_session(request: httpx.Request) -> httpx.Response:
+    """Simulates LinkedIn rejecting the session: a self-redirect that clears li_at."""
+
+    return httpx.Response(
+        302,
+        headers=[
+            ("location", str(request.url)),
+            ("set-cookie", 'li_at="delete me"; Path=/; Max-Age=0'),
+        ],
+        request=request,
+    )
+
+
+def test_search_jobs_reports_invalid_session(caplog: pytest.LogCaptureFixture) -> None:
+    """Raises and logs an invalid-session error without exposing the configured cookies."""
+
+    async def call_client() -> None:
+        settings = Settings(linkedin_li_at="li-at-secret", linkedin_jsessionid="session-secret")
+        transport = httpx.MockTransport(clear_linkedin_session)
+        async with create_authenticated_http_client(settings, transport) as http_client:
+            client = LinkedInHtmlClient(LinkedInSession(http_client, settings))
+            with pytest.raises(LinkedInSessionInvalidError):
+                await client.search_jobs("python", "1", "r86400", 0)
+
+    with caplog.at_level("ERROR"):
+        asyncio.run(call_client())
+
+    record = next(
+        item for item in caplog.records if item.__dict__.get("event") == "upstream.session.invalid"
+    )
+    assert record.levelname == "ERROR"
+    assert record.__dict__["integration"] == "linkedin_jobs_search"
+    assert "secret" not in caplog.text

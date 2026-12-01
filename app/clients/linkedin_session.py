@@ -8,6 +8,8 @@ import httpx
 from app.core.config import Settings
 
 logger = logging.getLogger(__name__)
+SESSION_COOKIE_NAME = "li_at"
+INVALIDATED_COOKIE_VALUE = "delete me"
 
 
 class LinkedInClientError(Exception):
@@ -20,6 +22,10 @@ class LinkedInCredentialsError(LinkedInClientError):
 
 class LinkedInAuthenticationError(LinkedInClientError):
     """Indicates that LinkedIn rejected the configured authentication."""
+
+
+class LinkedInSessionInvalidError(LinkedInAuthenticationError):
+    """Indicates that LinkedIn rejected the session cookie as expired or invalid."""
 
 
 class LinkedInResponseError(LinkedInClientError):
@@ -71,11 +77,16 @@ class LinkedInSession:
         raise LinkedInCredentialsError("LinkedIn authentication cookies are not configured.")
 
 
-def create_authenticated_http_client(settings: Settings) -> httpx.AsyncClient:
+def create_authenticated_http_client(
+    settings: Settings,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> httpx.AsyncClient:
     """Creates a reusable HTTP/2 session with the integration headers and cookies."""
 
     return httpx.AsyncClient(
         http2=True,
+        transport=transport,
+        event_hooks={"response": [reject_invalidated_session]},
         timeout=settings.http_timeout_seconds,
         follow_redirects=True,
         cookies={
@@ -101,3 +112,28 @@ def redirected_to_authentication(response: httpx.Response) -> bool:
         )
         for url in urls
     )
+
+
+def session_invalidated(response: httpx.Response) -> bool:
+    """Detects LinkedIn clearing the session cookie, as it does for expired or invalid sessions."""
+
+    for header in response.headers.get_list("set-cookie"):
+        name, separator, remainder = header.partition("=")
+        if not separator or name.strip() != SESSION_COOKIE_NAME:
+            continue
+        value = remainder.split(";", maxsplit=1)[0].strip().strip('"')
+        if value == INVALIDATED_COOKIE_VALUE:
+            return True
+    return False
+
+
+async def reject_invalidated_session(response: httpx.Response) -> None:
+    """Stops the request, including redirect chains, as soon as LinkedIn invalidates the session.
+
+    LinkedIn answers an expired or invalid session with a redirect to the same URL that clears
+    the cookie. The configured cookie is not removed from the client jar, so following that
+    redirect would loop until the redirect limit is exceeded and hide the real cause.
+    """
+
+    if session_invalidated(response):
+        raise LinkedInSessionInvalidError("The configured LinkedIn session is expired or invalid.")

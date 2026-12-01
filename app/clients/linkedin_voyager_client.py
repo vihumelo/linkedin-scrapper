@@ -12,6 +12,7 @@ from app.clients.linkedin_session import (
     LinkedInResponseError,
     LinkedInServiceUnavailableError,
     LinkedInSession,
+    LinkedInSessionInvalidError,
     LinkedInTimeoutError,
     redirected_to_authentication,
 )
@@ -84,6 +85,17 @@ class LinkedInVoyagerClient:
                     "csrf-token": self._session.csrf_token,
                 },
             )
+        except LinkedInSessionInvalidError:
+            logger.error(
+                "LinkedIn rejected the configured session as expired or invalid; renew "
+                "LINKEDIN_LI_AT and LINKEDIN_JSESSIONID.",
+                extra={
+                    "event": "upstream.session.invalid",
+                    "integration": integration,
+                    "duration_ms": round((perf_counter() - started_at) * 1000, 2),
+                },
+            )
+            raise
         except httpx.TimeoutException as exc:
             logger.warning(
                 "The LinkedIn Voyager request timed out.",

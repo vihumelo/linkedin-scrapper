@@ -11,7 +11,9 @@ from app.clients.linkedin_session import (
     LinkedInResponseError,
     LinkedInServiceUnavailableError,
     LinkedInSession,
+    LinkedInSessionInvalidError,
     LinkedInTimeoutError,
+    create_authenticated_http_client,
 )
 from app.clients.linkedin_voyager_client import LinkedInVoyagerClient, VoyagerNotFoundError
 from app.core.config import Settings
@@ -311,3 +313,38 @@ def test_search_companies_logs_its_integration(caplog: pytest.LogCaptureFixture)
     )
     assert record.__dict__["integration"] == "linkedin_company_search_voyager"
     assert record.__dict__["upstream_status"] == 500
+
+
+def clear_linkedin_session(request: httpx.Request) -> httpx.Response:
+    """Simulates LinkedIn rejecting the session: a self-redirect that clears li_at."""
+
+    return httpx.Response(
+        302,
+        headers=[
+            ("location", str(request.url)),
+            ("set-cookie", 'li_at="delete me"; Path=/; Max-Age=0'),
+        ],
+        request=request,
+    )
+
+
+def test_get_job_details_reports_invalid_session(caplog: pytest.LogCaptureFixture) -> None:
+    """Raises and logs an invalid-session error without exposing the configured cookies."""
+
+    async def call_client() -> None:
+        settings = Settings(linkedin_li_at="li-at-secret", linkedin_jsessionid="session-secret")
+        transport = httpx.MockTransport(clear_linkedin_session)
+        async with create_authenticated_http_client(settings, transport) as http_client:
+            client = LinkedInVoyagerClient(LinkedInSession(http_client, settings), QUERY_ID)
+            with pytest.raises(LinkedInSessionInvalidError):
+                await client.get_job_details(JOB_ID)
+
+    with caplog.at_level("ERROR"):
+        asyncio.run(call_client())
+
+    record = next(
+        item for item in caplog.records if item.__dict__.get("event") == "upstream.session.invalid"
+    )
+    assert record.levelname == "ERROR"
+    assert record.__dict__["integration"] == "linkedin_job_details_voyager"
+    assert "secret" not in caplog.text

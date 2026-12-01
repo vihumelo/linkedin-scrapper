@@ -9,6 +9,7 @@ from app.clients.linkedin_session import (
     LinkedInAuthenticationError,
     LinkedInCredentialsError,
     LinkedInResponseError,
+    LinkedInSessionInvalidError,
     LinkedInTimeoutError,
 )
 from app.core.dependencies import get_linkedin_html_client
@@ -59,6 +60,14 @@ async def search_jobs(
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="The LinkedIn integration is not configured.",
+        ) from exc
+    except LinkedInSessionInvalidError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=(
+                "The LinkedIn session configured in this API is expired or invalid. "
+                "The API operator must renew the LinkedIn cookies."
+            ),
         ) from exc
     except LinkedInAuthenticationError as exc:
         raise HTTPException(

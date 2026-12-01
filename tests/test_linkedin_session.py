@@ -1,12 +1,17 @@
 """Tests for the authenticated LinkedIn session shared by the clients."""
 
+import asyncio
+
 import httpx
 import pytest
 
 from app.clients.linkedin_session import (
     LinkedInCredentialsError,
     LinkedInSession,
+    LinkedInSessionInvalidError,
+    create_authenticated_http_client,
     redirected_to_authentication,
+    session_invalidated,
 )
 from app.core.config import Settings
 
@@ -81,3 +86,76 @@ def test_redirected_to_authentication_checks_final_url_and_history(
     )
 
     assert redirected_to_authentication(response) is expected
+
+
+INVALIDATED_SESSION_COOKIES = [
+    'li_at="delete me"; Path=/; Domain=.www.linkedin.com; Max-Age=0',
+    'li_a="delete me"; Path=/; Domain=.www.linkedin.com; Max-Age=0',
+]
+
+
+@pytest.mark.parametrize(
+    ("set_cookies", "expected"),
+    [
+        (INVALIDATED_SESSION_COOKIES, True),
+        (["li_at=delete me; Path=/; Max-Age=0"], True),
+        (['li_a="delete me"; Path=/'], False),
+        (["li_at=refreshed-session; Path=/"], False),
+        ([], False),
+    ],
+)
+def test_session_invalidated_detects_cleared_session_cookie(
+    set_cookies: list[str],
+    expected: bool,
+) -> None:
+    """Recognizes only LinkedIn clearing the li_at session cookie."""
+
+    response = httpx.Response(
+        302,
+        headers=[("set-cookie", value) for value in set_cookies],
+        request=httpx.Request("GET", "https://www.linkedin.com/voyager/api/me"),
+    )
+
+    assert session_invalidated(response) is expected
+
+
+def test_authenticated_client_stops_redirect_loop_when_session_is_rejected() -> None:
+    """Raises an invalid-session error on the first redirect instead of looping."""
+
+    requests: list[httpx.Request] = []
+
+    def clear_session(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(
+            302,
+            headers=[("location", str(request.url))]
+            + [("set-cookie", value) for value in INVALIDATED_SESSION_COOKIES],
+            request=request,
+        )
+
+    async def call_client() -> None:
+        settings = Settings(linkedin_li_at="li-at-test", linkedin_jsessionid="session-test")
+        transport = httpx.MockTransport(clear_session)
+        async with create_authenticated_http_client(settings, transport) as http_client:
+            with pytest.raises(LinkedInSessionInvalidError):
+                await http_client.get("https://www.linkedin.com/voyager/api/me")
+
+    asyncio.run(call_client())
+
+    assert len(requests) == 1
+
+
+def test_authenticated_client_returns_responses_with_valid_session() -> None:
+    """Leaves responses untouched when LinkedIn keeps the session cookie."""
+
+    def return_ok(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text="ok", request=request)
+
+    async def call_client() -> None:
+        settings = Settings(linkedin_li_at="li-at-test", linkedin_jsessionid="session-test")
+        transport = httpx.MockTransport(return_ok)
+        async with create_authenticated_http_client(settings, transport) as http_client:
+            response = await http_client.get("https://www.linkedin.com/jobs/")
+            assert response.text == "ok"
+
+    asyncio.run(call_client())

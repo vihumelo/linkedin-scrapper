@@ -11,6 +11,7 @@ from app.clients.linkedin_session import (
     LinkedInCredentialsError,
     LinkedInResponseError,
     LinkedInServiceUnavailableError,
+    LinkedInSessionInvalidError,
     LinkedInTimeoutError,
 )
 from app.clients.linkedin_voyager_client import VoyagerNotFoundError
@@ -141,3 +142,19 @@ def test_search_companies_reports_unrecognized_response_format() -> None:
 
     assert response.status_code == 502
     assert response.json() == {"detail": "The LinkedIn response format is not recognized."}
+
+
+def test_search_companies_reports_invalid_session() -> None:
+    """Tells API consumers that the configured LinkedIn session is expired or invalid."""
+
+    class InvalidSessionClient:
+        async def search_companies(self, name: str, start: int) -> dict[str, object]:
+            raise LinkedInSessionInvalidError("invalid session")
+
+    with make_client(InvalidSessionClient()) as client:
+        response = client.get("/api/companies/search", params={"name": "acme"})
+
+    assert response.status_code == 502
+    assert (
+        "LinkedIn session configured in this API is expired or invalid" in response.json()["detail"]
+    )

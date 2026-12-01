@@ -116,6 +116,11 @@ or LinkedIn Easy Apply URL when available.
 
 The database is created automatically and is excluded from Git.
 
+LinkedIn answers an expired or invalid `li_at` cookie by clearing it. The API then returns `502`
+with a detail stating that the configured LinkedIn session is expired or invalid, and logs the
+`upstream.session.invalid` event. Copy fresh `li_at` and `JSESSIONID` values from a logged-in
+browser into `.env` and restart the API.
+
 ## Tests
 
 ```bash

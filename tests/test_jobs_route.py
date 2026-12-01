@@ -7,6 +7,7 @@ from app.clients.linkedin_session import (
     LinkedInAuthenticationError,
     LinkedInCredentialsError,
     LinkedInResponseError,
+    LinkedInSessionInvalidError,
     LinkedInTimeoutError,
 )
 from app.core.dependencies import get_linkedin_html_client
@@ -303,3 +304,22 @@ def test_search_jobs_maps_upstream_errors(
         response = client.get("/api/jobs/search", params={"keywords": "biomedical science"})
 
     assert response.status_code == expected_status
+
+
+def test_search_jobs_reports_invalid_session() -> None:
+    """Tells API consumers that the configured LinkedIn session is expired or invalid."""
+
+    class InvalidSessionClient:
+        async def search_jobs(self, keywords: str, geo_id: str, f_tpr: str, start: int) -> str:
+            raise LinkedInSessionInvalidError("invalid session")
+
+    app = create_app()
+    app.dependency_overrides[get_linkedin_html_client] = lambda: InvalidSessionClient()
+
+    with TestClient(app) as client:
+        response = client.get("/api/jobs/search", params={"keywords": "biomedical science"})
+
+    assert response.status_code == 502
+    assert (
+        "LinkedIn session configured in this API is expired or invalid" in response.json()["detail"]
+    )

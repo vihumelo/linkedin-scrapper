@@ -12,6 +12,7 @@ from app.clients.linkedin_session import (
     LinkedInCredentialsError,
     LinkedInResponseError,
     LinkedInServiceUnavailableError,
+    LinkedInSessionInvalidError,
     LinkedInTimeoutError,
 )
 from app.clients.linkedin_voyager_client import VoyagerNotFoundError
@@ -198,3 +199,23 @@ def test_get_job_details_maps_upstream_errors(
         response = client.get(f"/api/job/{JOB_ID}")
 
     assert response.status_code == expected_status
+
+
+def test_get_job_details_reports_invalid_session() -> None:
+    """Tells API consumers that the configured LinkedIn session is expired or invalid."""
+
+    class InvalidSessionClient:
+        async def get_job_details(self, job_id: str) -> dict[str, object]:
+            raise LinkedInSessionInvalidError("invalid session")
+
+    app = create_app()
+    app.dependency_overrides[get_linkedin_voyager_client] = lambda: InvalidSessionClient()
+    app.dependency_overrides[get_job_cache] = lambda: FakeJobCache()
+
+    with TestClient(app) as client:
+        response = client.get(f"/api/job/{JOB_ID}")
+
+    assert response.status_code == 502
+    assert (
+        "LinkedIn session configured in this API is expired or invalid" in response.json()["detail"]
+    )

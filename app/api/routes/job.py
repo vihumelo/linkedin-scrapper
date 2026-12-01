@@ -9,6 +9,7 @@ from app.clients.linkedin_session import (
     LinkedInCredentialsError,
     LinkedInResponseError,
     LinkedInServiceUnavailableError,
+    LinkedInSessionInvalidError,
     LinkedInTimeoutError,
 )
 from app.clients.linkedin_voyager_client import LinkedInVoyagerClient
@@ -49,6 +50,14 @@ async def get_job_details(
         raise HTTPException(
             status_code=status.HTTP_504_GATEWAY_TIMEOUT,
             detail="The LinkedIn request exceeded the time limit.",
+        ) from exc
+    except LinkedInSessionInvalidError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=(
+                "The LinkedIn session configured in this API is expired or invalid. "
+                "The API operator must renew the LinkedIn cookies."
+            ),
         ) from exc
     except LinkedInAuthenticationError as exc:
         raise HTTPException(
